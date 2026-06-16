@@ -1,0 +1,427 @@
+*************************************************************************
+The title of this thread should be "Replay demo buildout-Part 5".
+
+This thread is a continuation of the thread titled "Replay demo buildout-Part 4".
+Refer to the attachments for context. The current codebase is also attached.
+
+When you have a full understanding we can proceed to the next task.
+*************************************************************************
+
+<context>
+# ACATS Demo — Design & Build Summary
+
+## Where this fits in the larger story
+
+The talk is *When Money Moves*, Replay 2026 conference, May. The thesis: compliance constraints aren't background context — they're design requirements. The demo is the proof point, showing how Temporal (durable execution) + XTDB (bitemporal data) + Agentic AI together address the failure modes of regulated back-office workflows: high rejection rates, multi-day processing times, and audit gaps that surface during regulatory examination.
+
+ACATS — the inter-broker account transfer protocol — is the chosen workflow because every part of the system is regulated (FINRA 11870, Reg S-ID, AML/KYC, SEC/CFTC auditability), failures are common, and the saga pattern is a natural fit. The demo runs against two transfers: a happy-path (8847) showing bitemporal replay, and a failure case (8848) showing saga unwind on a real-world data mismatch.
+
+---
+
+## The two demo arcs
+
+### Arc 1: 8847 — bitemporal replay
+
+**Story.** Margaret Chen, trust account, Charles Schwab → Grid Dynamics. 17 securities, $2.4M notional. Workflow runs clean through validation → screening → settlement → amendment. Then we run the same query at two different `system_time` cuts and get two different answers. That's the regulatory examination story: a regulator can ask "what did you know on April 27?" vs "what is true now?" and get equally-true, distinct answers.
+
+**The amendment beat.** A workflow that runs in 3 seconds gives bitemporal cuts 3 seconds apart — visually meaningless. So 8847 explicitly includes an amendment activity that runs after settlement: write a correction (e.g., adjusted cost basis) with `_valid_from` set to the original settlement time but `_system_from = now`. This produces the textbook bitemporal example — `FOR VALID_TIME AS OF settlement` returns the corrected answer, `FOR SYSTEM_TIME AS OF settlement` returns the original answer. Two lenses on the same fact.
+
+### Arc 2: 8848 — saga unwind on data-driven mismatch
+
+**Story.** David Peterson, individual rollover, Fidelity → Grid Dynamics. 8 securities, $890K notional. The validation activity reads `external_identity` joined with `client`, finds Grid Dynamics has him as `David Peterson` (phonetic spelling captured at onboarding) but Fidelity's records have `David Pedersohn` (legal spelling). FINRA 11870 requires exact name match → rejection → saga compensations fire in reverse.
+
+**Critical UI principle: the unwind reveal.** The Front Desk renders 8848 cleanly — `David Pedersohn` shows on the form with no flag, no warning color, no annotation. The audience does NOT see the cause of the failure when the workflow is kicked off. The Control Plane is responsible for surfacing the diff: side-by-side rendering of the two `external_identity` rows with the name difference visually loud. Without this, the saga-unwind story doesn't land.
+
+**Demo pacing.** Real Temporal activities fire sub-second, so compensations would unwind faster than the audience can read. Decision: insert `workflow.Sleep(800ms)` between each compensation in the workflow code, with comment `// SLEEP FOR DEMO VISIBILITY ONLY — REMOVE FOR PRODUCTION`. Honest about what happens, slowed for visibility.
+
+---
+
+## Architecture decisions
+
+### Service topology — separate processes, separate ports
+
+**Front Desk** (port 8090, mounted at `/frontdesk/`) — operations workstation, picks up TIFs from front office, kicks off workflow via Temporal client. Static inbox of two transfers. Submit is fire-and-forget; does not block on `we.Get()`.
+
+**Worker** — connects to Temporal Cloud (`acats-replay.a38vg`, us-east-2), registers workflow + activities, polls `acats-task-queue`. Holds an XTDB client at startup, hands it to activities.
+
+**Control Plane** (port 8091, mounted at `/controlplane/`) — to be built. Reads from XTDB and Temporal. Two views (8847 / 8848), each purpose-built for its demo moment, with a shared right-rail scrolling feed.
+
+**XTDB 2.0** in Podman, Postgres-wire on `localhost:5432`, healthz on 8080.
+
+**Temporal Cloud** namespace `acats-replay.a38vg`, namespace-scoped API key at `~/acats-demo/temporalapi.key`.
+
+**nginx** fronts everything on a single TLS host with path-based routing: `/frontdesk/`, `/ui/` (legacy), `/controlplane/`, `/xtdb/`, `/agent/`, `/manage/`.
+
+The deliberate separation of services — no monorepo or workspace — was a stated preference: clean separation of concerns is a recurring architectural principle.
+
+### Control Plane UI philosophy — radical simplicity
+
+The earlier draft (1920×1080 dashboard, three columns, 14 information regions, sidebar/breadcrumbs/user-pill chrome, decorative animations) was rejected. Reasons articulated:
+
+1. **No visual hierarchy** — every card had equal weight, audience's eye nowhere to land.
+2. **The reveal was buried** — the Pedersohn/Peterson diff was one line in one card.
+3. **Pretending to be a real product** — sidebars, keyboard shortcuts, "47 open" counters cost cognitive load for zero demo value.
+4. **Wrong data on screen** — the mock had address-change + Reg S-ID + IP geolocation content unrelated to ACATS.
+5. **Static** — needs to change in response to live workflow state.
+
+**Replacement design — two screens, swap-on-demand, both share chrome:**
+
+- **Top strip** — workflow ID, transfer ID, current state, tiny live pulse. Slim.
+- **Hero region** (~70%) — the demo moment. Owns the screen.
+- **Right rail** (~25%) — continuous scrolling feed. "Look in passing" surface, establishes that *a lot* is happening without demanding the audience parse it.
+- **Footer** — thin legend, regulatory cites.
+
+No left sidebar. No breadcrumbs. No nav. Each page does one thing.
+
+**8847 hero — bitemporal diff.** Two large columns, equal weight, with header text *"Same transfer. Same valid time. Two system-time cuts."* Each column shows the same five or six fields; differences are typographically loud. Below: the SQL that produced both, in mono, demonstrating it's literally the same query with one parameter swapped.
+
+**8848 hero — the unwind.** Top half: side-by-side passport-control comparison. Left card "Our records (XTDB · client)" shows `David Peterson`. Right card "Counterparty records (XTDB · external_identity, FIRM-FIDELITY)" shows `David Pedersohn`. Single red line between them with label *"FINRA 11870 — exact match required"*. Bottom half: vertical saga ladder, *animated*. Activities top-to-bottom: `ValidateAndSubmit (✓)`, `ScreenKYC (✓)`, `Settle (✗)`, then compensations: `VoidTIF`, `WriteTransferState(VOIDED)`. As workflow unwinds, ✓ marks flip backwards to ↺ in sequence, with the 800ms delay between each.
+
+**Right-rail feed — real data, color-coded by source:**
+
+```
+14:32:08  WORKFLOW    started        acats-transfer-8848-...
+14:32:08  ACTIVITY    ValidateTIF    started
+14:32:09  XTDB        write          transfer/8848 PENDING → INITIATED
+14:32:09  POLICY      FINRA 11870    evaluating name match
+14:32:09  POLICY      FINRA 11870    REJECTED — name mismatch
+14:32:09  ACTIVITY    ValidateTIF    failed
+14:32:09  COMPENSATE  VoidTIF        started
+```
+
+Temporal green, XTDB blue, policy gold, compensations red. Mono font. Small. Auto-scrolls. Audience can't read every row but sees density and cadence.
+
+### Data sources for the feed — real, not theatrical
+
+Decision: the feed reads real data. The audience is technical and would smell a faked animation loop.
+
+**Three real sources:**
+
+1. **Temporal workflow history** via `client.GetWorkflowHistory(ctx, workflowID, runID, false, HISTORY_EVENT_FILTER_TYPE_ALL_EVENT)`. Server-side timestamps, monotonic, dedupe by event ID. Poll every 750ms.
+2. **XTDB transaction log** via `SELECT * FROM xt.txs WHERE system_time > $cursor ORDER BY system_time ASC`. Captures every write the worker does.
+3. **Policy evaluations** — written by activities to a dedicated `policy_evaluation` table in XTDB. One row per evaluation. Bitemporal facts themselves, on-message for the talk. Picked over log-tailing (Option A vs Option B) because it makes the policy events queryable for audit purposes later.
+
+**One synthetic part — the LLM reasoning chain.** Decision: it does NOT live in the live feed at all. It surfaces only when an agent decision is actually made (which is not in the 8847 happy path or the 8848 unwind — both are deterministic). Dressing the deterministic FINRA 11870 rejection as an AI judgment would actively misrepresent the architecture to a Temporal audience that knows the difference. If the reasoning chain is shown later in the talk (e.g., for partial-delivery classification or Rule 144 segregation), it surfaces in a separate small panel when an agent actually runs.
+
+### Tab-switch flow
+
+After Front Desk submit, Suresh manually switches browser tabs to Control Plane. The Control Plane is already showing the relevant workflow (or has it at the top of a recent-first sort). Workflow ID format `acats-transfer-{TransferID}-{unix}` makes recent-first sort trivial.
+
+---
+
+## Data layer (XTDB)
+
+### Schema
+
+XTDB 2.0 is schemaless — tables materialize on first INSERT. Seed file order matters.
+
+**Six tables, final row counts after seed:**
+- `firm` (3) — Grid Dynamics (INTERNAL), Schwab, Fidelity (both EXTERNAL)
+- `client` (2) — Margaret Chen (TRUST), David Peterson (INDIVIDUAL)
+- `account` (2) — one per client
+- `external_identity` (4) — how external firms know our clients/accounts
+- `transfer` (2) — both PENDING, representing NSCC's morning handoff
+- `cusip` (21) — 18 unrestricted equities + 3 Rule 144 restricted
+- `policy_evaluation` — to be created on first activity write
+
+### The Pedersohn/Peterson mismatch — locus of the saga unwind
+
+The 8848 unwind is **data-driven**, not switch-driven. The mismatch lives in `external_identity`:
+
+```
+EID-0003  CLI-000143  ACC-000848  FIRM-GRIDDYN   ACCT-RCV-8944  David Peterson    412-88-7193
+EID-0004  CLI-000143  NULL        FIRM-FIDELITY  ACCT-DLV-7782  David Pedersohn   412-88-7193
+```
+
+Same internal client, same tax ID, two different external names. The validation activity runs the canonical join:
+
+```sql
+SELECT t._id, c.legal_name AS our_name, ei.external_name AS delivering_firm_name,
+       CASE WHEN c.legal_name = ei.external_name THEN 'OK' ELSE 'MISMATCH' END AS validation
+FROM transfer t
+JOIN client c ON c._id = t.internal_client_id
+JOIN external_identity ei ON ei.internal_client_id = t.internal_client_id
+                        AND ei.external_firm_id = t.delivering_firm_id;
+```
+
+8847 → OK. 8848 → MISMATCH. The activity returns an error on MISMATCH; the workflow's saga handler triggers compensations.
+
+**Important:** the Front Desk sends `FailAt = ""` for both transfers. The `models.TransferInput.FailAt` field is being deprecated — it stays in the type for backwards compat but the workflow stops branching on it. Worker behavior must change: validation reads XTDB, doesn't expect a switch.
+
+### Mental model
+
+- **Seed** = "what NSCC handed us this morning"
+- **Front Desk submit** = "ops picks this up and triggers the workflow against the pre-existing transfer record" (theatrical trigger, not data-creating)
+- **Worker writes** = "the workflow processing the transfer" (everything from INITIATED onward)
+
+Front Desk does not create transfer records in XTDB. Transfers already exist in PENDING when the page loads. Submit only calls `client.ExecuteWorkflow`.
+
+---
+
+## XTDB Go client — what was built and what was learned
+
+### File: `xtdb/client.go`
+
+A pgx-pool-backed wrapper exposing: `Connect`, `Insert`, `Query`, `QueryRow`, `QueryAsOfSystemTime`, `QueryAsOfValidTime`, `Pool` (escape hatch).
+
+### Three pgwire compatibility issues, all resolved
+
+These are non-obvious and matter enough to document precisely — anyone returning to this code in six months will hit them.
+
+**1. `pool.Ping()` is broken against XTDB.** pgx's `Ping` issues an empty (`;`) statement. Standard Postgres treats it as a no-op at the protocol level. XTDB 2.0 routes it through its SQL parser, which rejects it (`mismatched input '<EOF>'`). Same gotcha CockroachDB hits. **Fix:** replace `pool.Ping(ctx)` with `pool.QueryRow(ctx, "SELECT 1").Scan(&i)`.
+
+**2. `INSERT ... RECORDS {...}` doesn't accept `$N` parameters.** XTDB's Go driver docs show `INSERT INTO foo RECORDS {_id: 'alice', name: 'Alice'}` — but RECORDS only accepts inline literals, not placeholders. Parameterized binding is non-negotiable for safe value handling. **Fix:** use standard `INSERT INTO <table> (cols...) VALUES ($1, $2, ...)`. Confirmed against XTDB issue #3588.
+
+**3. Extended protocol fails on parameter description.** Default pgx uses Postgres extended protocol (Parse / Describe / Bind / Execute). On parameterized queries it issues a Describe to get parameter type OIDs. XTDB 2.0's pgwire reports zero/unknown OIDs back. pgx then errors with `mismatched param and argument count` — sees N args but server claims 0 params. **Fix:** force simple protocol via DSN: `?default_query_exec_mode=simple_protocol`. pgx interpolates values into SQL text client-side, sends a single Query message, XTDB sees a complete statement with literal values. Same workaround used against PgBouncer. Tradeoffs: slightly less efficient (full SQL parsing per call, no statement caching), but irrelevant at demo throughput.
+
+### Bitemporal API design
+
+**`QueryAsOfSystemTime(sqlWithPlaceholder, at, args...)`** — caller passes SQL with a `%s` where the `FOR SYSTEM_TIME AS OF TIMESTAMP '...'` clause goes. The timestamp is formatted into SQL text rather than parameterized — necessary because XTDB parses that clause syntactically. Safe because `at` is a `time.Time`, not user input.
+
+**`QueryAsOfValidTime(...)`** — symmetrical. Used for the amendment story: write a correction with `_valid_from` set to the original settlement time, valid-time-as-of returns corrected, system-time-as-of returns original.
+
+### Generic `Insert(table, row map[string]any)`
+
+Map keys → column names, values bind as `$N` parameters. Stable column ordering for readable SQL in logs. Enforces `_id` is present in the row (XTDB requires it on every row). Generic over typed-per-table methods — activities know their shapes; a typed wrapper for every table is maintenance burden.
+
+### What we proved with the smoke tests
+
+- Strings round-trip cleanly
+- Timestamps decode natively into `time.Time` — no decoder registration needed
+- `TEXT[]` decodes natively into `[]string` under simple protocol
+- Both bitemporal lenses do what they claim; the temporal index is real and queryable
+- Connection, parameter binding, simple-protocol all working end-to-end
+
+---
+
+## What exists in the codebase today
+
+**Working:**
+- `xtdb/client.go` — proven against live XTDB via 5-step smoke test
+- `cmd/frontdesk/` — operations workstation, two-card inbox, parsed TIF pane, securities table, action pane, submit fires workflow non-blocking, `David Pedersohn` rendered cleanly per design
+- `cmd/starter/` — CLI parallel to frontdesk, blocks on `we.Get()` (kept for testing)
+- `xtdb/seed.sql` — full seed, 21 cusips, 4 external_identity rows, 2 PENDING transfers
+- nginx config with `/frontdesk/` proxy
+- Temporal Cloud connectivity via namespace-scoped key
+
+**Stubbed:**
+- All six activities (`classify`, `screen`, `settle`, `validate`, `void`, `xtdb_writes`) — log-and-return stubs, no real logic
+- `workflows/transfer.go` — only calls `ValidateAndSubmitTIF`, returns `INITIATED`, no saga, no XTDB writes
+- `cmd/worker/worker.go` — only registers `ValidateAndSubmitTIF`
+
+**Not started:**
+- Control Plane service
+- Amendment activity
+- Bitemporal replay query surface
+- Policy evaluation writes
+- Real workflow saga with compensations
+
+---
+
+## Build sequence — where we are and what's next
+
+✅ **Step 1 — XTDB client wrapper.** Done.
+
+⏭️ **Step 2 — Real workflow + activities.**
+- `ValidateAndSubmitTIF` reads XTDB, runs the canonical join, returns error on MISMATCH
+- `WriteTransferState` actually writes transitions to XTDB with `_valid_from` defaulting to now
+- `policy_evaluation` table populated via Insert on every validation outcome (PASS / FIRED / REJECTED)
+- Workflow saga: happy path Validate → ScreenKYC → Settle, each writes its state transition. On failure, compensations run in reverse via `workflow.NewDisconnectedContext` and deferred handlers.
+- `workflow.Sleep(800ms)` between compensations, comment-flagged for production removal
+- `cmd/worker/worker.go` registers all six activities (currently only registers one — confirmed broken for the full saga, fixed in this step)
+- `models.TransferInput.FailAt` keeps the field for backwards compat but the workflow stops branching on it
+
+**Step 3 — Amendment activity for 8847 bitemporal story.**
+- Runs after settlement on the happy path
+- Writes a correction (specific field TBD — likely cost basis adjustment) with explicit `_valid_from` set to the original settlement time
+- This produces the meaningful bitemporal cuts the Control Plane's 8847 hero needs
+
+**Step 4 — Control Plane service.**
+- New `cmd/controlplane/` — Go HTTP server, port 8091, embedded templates and static
+- Backend connects to Temporal Cloud (same key) and XTDB (same client wrapper)
+- Endpoints:
+  - `/api/feed?since=<cursor>` — merges Temporal history + `xt.txs` + `policy_evaluation`, sorted by timestamp, cursor-paginated
+  - `/api/transfer/{id}/state` — current state, activity ladder, used by the 8848 saga view
+  - `/api/transfer/{id}/replay?at=<timestamp>` — runs `FOR SYSTEM_TIME AS OF` for the bitemporal panel
+- Frontend: two views (8847 / 8848), shared chrome, right-rail polled at 750ms, hero region polled at 1s
+- One open question to resolve: `xt.txs` cursor pagination — verify it exposes a stable monotonic identifier we can paginate against, or fall back to `WHERE system_time > $cursor` with in-memory dedup
+
+**Step 5 — nginx.**
+- Add `location /controlplane/ { proxy_pass http://localhost:8091/; }`
+- Test full path: Front Desk submit → tab-switch to Control Plane → workflow visible at top of feed → 8848 unwind plays out, Pedersohn/Peterson diff visible in hero → 8847 happy path → bitemporal replay query shows two system-time cuts returning two answers
+
+**Step 6 — Stage prep.**
+- Revoke old Temporal API keys (`OLD-temporalapi.key` still in Cloud UI)
+- Silence JWT debug log in `worker.go`
+- Bookmark URL with trailing slash for `/frontdesk/` (relative-path requirement)
+- Rehearse the tab-switch cadence
+
+</context>
+
+<flow>
+
+------------------
+  Flow for 8848
+------------------
+
+Three states: ✓ done, ◐ stubbed (skeleton runs, doesn't do the work the row describes), blank not started.
+
+| # | Phase | Layer | Function | File | XTDB read / write | What happens | Done |
+|---|-------|-------|----------|------|-------------------|--------------|------|
+| 1 | Submit | Browser | `submitTransfer('ACATS-TRF-8848')` | `cmd/frontdesk/templates/inbox.html` | — | JS click handler, POST to /api/submit | ✓ |
+| 2 | Submit | Front Desk | `handleSubmit()` | `cmd/frontdesk/main.go` | — | HTTP handler decodes request | ✓ |
+| 3 | Submit | Front Desk | `lookup('ACATS-TRF-8848')` | `cmd/frontdesk/main.go` | — | Find transfer in static in-memory inbox | ✓ |
+| 4 | Submit | Front Desk | `temporalClient.ExecuteWorkflow(...)` | `cmd/frontdesk/main.go` | — | Fire-and-forget; returns workflow_id immediately | ✓ |
+| 5 | Workflow | Worker | `ACATSTransferWorkflow(ctx, input)` | `workflows/transfer.go` | — | Workflow execution begins | ✓ |
+| 6 | Workflow | Worker | `workflow.ExecuteActivity(ValidateAndSubmitTIF, ...)` | `workflows/transfer.go` | — | Schedule first activity | ✓ |
+| 7 | Validate | Worker | `ValidateAndSubmitTIF(ctx, transferID)` | `activities/validate.go` | — | Activity body begins | ✓ |
+| 8 | Validate | Worker | `XTDB().QueryRow(canonical join SQL)` | `activities/validate.go` | **Read:** `transfer ⋈ client ⋈ external_identity` for transferID 8848 — joins on `internal_client_id` and `external_firm_id`, projects `c.legal_name`, `ei.external_name`, `(c.tax_id = ei.external_tax_id)`, and a CASE-WHEN validation column | Run the FINRA 11870 name-match join | ✓ |
+| 9 | Validate | Worker | `row.Scan(&ourName, &deliveringName, &taxIDMatch, &validation)` | `activities/validate.go` | — | In memory: ourName=`"David Peterson"`, deliveringName=`"David Pedersohn"`, taxIDMatch=true, validation=`"MISMATCH"` | ✓ |
+| 10 | Validate | Worker | `writePolicyEvaluation(...)` | `activities/activities.go` | **Write:** one row to `policy_evaluation` — `{_id: "PEV-...", transfer_id: "ACATS-TRF-8848", policy_code: "FINRA_11870", outcome: "REJECTED", details: {rule, our_name, delivering_firm_name, tax_id_match}, evaluated_by: "ValidateAndSubmitTIF"}`. XTDB stamps `_system_from` automatically | Audit record persisted — this is the row the Control Plane reads to render the Peterson/Pedersohn diff | ✓ |
+| 11 | Validate | Worker | `return fmt.Errorf("FINRA 11870 name mismatch...")` | `activities/validate.go` | — | Activity exits with failure | ✓ |
+| 12 | Unwind | Worker | (workflow's saga handler catches error) | `workflows/transfer.go` | — | Compensation phase begins | |
+| 13 | Unwind | Worker | `workflow.Sleep(800ms)` | `workflows/transfer.go` | — | Demo pacing — comment-flagged for production removal | |
+| 14 | Unwind | Worker | `workflow.ExecuteActivity(VoidTIF, ...)` | `workflows/transfer.go` | — | First compensation scheduled | |
+| 15 | Unwind | Worker | `VoidTIF(ctx, transferID)` | `activities/void.go` | — | Activity body — log void notification (production: emit NSCC void) | ◐ |
+| 16 | Unwind | Worker | `workflow.Sleep(800ms)` | `workflows/transfer.go` | — | Demo pacing | |
+| 17 | Unwind | Worker | `workflow.ExecuteActivity(WriteTransferState, transferID, "PENDING", "VOIDED", "workflow-compensation")` | `workflows/transfer.go` | — | Second compensation scheduled | |
+| 18 | Unwind | Worker | `WriteTransferState(ctx, transferID, prior, next, causedBy)` | `activities/xtdb_writes.go` | — | Activity entry — delegates to helper | ◐ |
+| 19 | Unwind | Worker | `writeStateTransition(ctx, "ACATS-TRF-8848", "PENDING", "VOIDED", "workflow-compensation")` | `activities/activities.go` | **Write:** one row to `transfer_state_transition` — `{_id: "TST-...", transfer_id: "ACATS-TRF-8848", prior_state: "PENDING", new_state: "VOIDED", caused_by: "workflow-compensation"}`. XTDB stamps `_system_from` automatically | Terminal state recorded | helper ✓ · call site blank |
+| 20 | Done | Worker | `return TransferResult{FinalState: "VOIDED", Compensated: true}` | `workflows/transfer.go` | — | Workflow terminates | |
+
+**What's next, reading the blank rows top-down:**
+
+- **Rows 12–20:** All workflow-side. Convert `transfer.go` from straight-line to saga: deferred compensation handlers, `workflow.NewDisconnectedContext` so they still run after the workflow context errors out, the two `workflow.Sleep(800ms)` beats, and the corrected `TransferResult` return shape.
+- **Rows 15 and 18 (◐ → ✓):** `VoidTIF` and `WriteTransferState` activity bodies. `VoidTIF` stays a log-only stub for the demo; `WriteTransferState` becomes a thin wrapper that calls `writeStateTransition`.
+- **Worker registration:** Not in the table but blocking — `cmd/worker/worker.go` only registers `ValidateAndSubmitTIF` today. Add the other five plus `activities.SetXTDB(client)` (with `XTDB_DSN` env var override) before `w.Run()`.
+
+**A few clarifying notes on the XTDB column:**
+
+- The seed data already has the four `external_identity` rows in place (EID-0001 through EID-0004) and the two transfer rows in PENDING — none of those get written during this flow. They were written when you ran `seed.sql`. The flow only adds new rows to `policy_evaluation` and `transfer_state_transition`.
+
+- `transfer_state_transition` and `policy_evaluation` materialize on first INSERT — the first 8848 run creates the tables. After that they accumulate one or two rows per workflow run.
+
+- The original `transfer` row stays in `state: "PENDING"` throughout. The current state of a transfer is computed by reading the most recent `transfer_state_transition` row by `_system_from`, not by mutating `transfer.state`. This is deliberate — it keeps the state history naturally bitemporal and gives the Control Plane's saga ladder one clean source.
+
+- The Control Plane's right-rail feed will show **three** rows from this run when it queries `xt.txs`: one for the policy evaluation (step 10), one for the state transition (step 19), plus whatever Temporal history events come back through `GetWorkflowHistory`. That's the "look in passing" density we want.
+
+- Step 18 (`WriteTransferState`) is a thin wrapper Temporal activity that exists solely so the workflow can write to XTDB. Workflows can't call XTDB directly — Temporal forbids non-deterministic side effects in workflow code. So any state write initiated by the workflow itself (compensations, amendments) has to go through this activity, which delegates to the package-level helper in `activities/activities.go`.
+</flow>
+
+<flow>
+------------------
+  Flow for 8847
+------------------
+
+Three states: ✓ done, ◐ stubbed (skeleton runs, doesn't do the work the row describes), blank not started.
+
+| # | Phase | Layer | Function | File | XTDB read / write | What happens | Done |
+|---|-------|-------|----------|------|-------------------|--------------|------|
+| 1 | Submit | Browser | `submitTransfer('ACATS-TRF-8847')` | `cmd/frontdesk/templates/inbox.html` | — | JS click handler, POST to /api/submit | ✓ |
+| 2 | Submit | Front Desk | `handleSubmit()` | `cmd/frontdesk/main.go` | — | HTTP handler decodes request | ✓ |
+| 3 | Submit | Front Desk | `lookup('ACATS-TRF-8847')` | `cmd/frontdesk/main.go` | — | Find transfer in static in-memory inbox | ✓ |
+| 4 | Submit | Front Desk | `temporalClient.ExecuteWorkflow(...)` | `cmd/frontdesk/main.go` | — | Fire-and-forget; returns workflow_id immediately | ✓ |
+| 5 | Workflow | Worker | `ACATSTransferWorkflow(ctx, input)` | `workflows/transfer.go` | — | Workflow execution begins | ✓ |
+| 6 | Workflow | Worker | `workflow.ExecuteActivity(ValidateAndSubmitTIF, ...)` | `workflows/transfer.go` | — | Schedule first activity | ✓ |
+| 7 | Validate | Worker | `ValidateAndSubmitTIF(ctx, transferID)` | `activities/validate.go` | — | Activity body begins | ✓ |
+| 8 | Validate | Worker | `XTDB().QueryRow(canonical join SQL)` | `activities/validate.go` | **Read:** `transfer ⋈ client ⋈ external_identity` for transferID 8847 — joins on `internal_client_id` and `external_firm_id`, projects `c.legal_name`, `ei.external_name`, `(c.tax_id = ei.external_tax_id)`, CASE-WHEN validation column | Run the FINRA 11870 name-match join | ✓ |
+| 9 | Validate | Worker | `row.Scan(&ourName, &deliveringName, &taxIDMatch, &validation)` | `activities/validate.go` | — | In memory: ourName=`"Margaret Chen"`, deliveringName=`"Margaret Chen"`, taxIDMatch=true, validation=`"OK"` | ✓ |
+| 10 | Validate | Worker | `writePolicyEvaluation(...)` | `activities/activities.go` | **Write:** one row to `policy_evaluation` — `{_id, transfer_id: 8847, policy_code: "FINRA_11870", outcome: "PASS", details: {rule, our_name, delivering_firm_name, tax_id_match}, evaluated_by: "ValidateAndSubmitTIF"}`. XTDB stamps `_system_from` automatically | Audit record persisted — name match passed | ✓ |
+| 11 | Validate | Worker | `writeStateTransition(...)` | `activities/activities.go` | **Write:** one row to `transfer_state_transition` — `{_id, transfer_id: 8847, prior_state: "PENDING", new_state: "INITIATED", caused_by: "ValidateAndSubmitTIF"}` | First state transition recorded | ✓ |
+| 12 | Validate | Worker | `return nil` | `activities/validate.go` | — | Activity completes successfully | ✓ |
+| 13 | Workflow | Worker | `workflow.ExecuteActivity(ScreenKYCAML, ...)` | `workflows/transfer.go` | — | Schedule second activity | |
+| 14 | Screen | Worker | `ScreenKYCAML(ctx, transferID)` | `activities/screen.go` | — | Activity body begins | ✓ |
+| 15 | Screen | Worker | `XTDB().QueryRow(transfer ⋈ client SQL)` | `activities/screen.go` | **Read:** `transfer → client` join for 8847 → `clientID="CLI-000142"`, `clientName="Margaret Chen"`, `clientStatus="ACTIVE"` | Look up client status | ✓ |
+| 16 | Screen | Worker | `writePolicyEvaluation(...)` | `activities/activities.go` | **Write:** one row to `policy_evaluation` — `{_id, transfer_id: 8847, policy_code: "AML_KYC", outcome: "PASS", details: {rule, client_id, client_status: "ACTIVE", screening_lists: ["OFAC","FINCEN"], hits: 0}, evaluated_by: "ScreenKYCAML"}` | KYC/AML audit record | ✓ |
+| 17 | Screen | Worker | `writeStateTransition(...)` | `activities/activities.go` | **Write:** one row to `transfer_state_transition` — `{_id, transfer_id: 8847, prior_state: "INITIATED", new_state: "SCREENED", caused_by: "ScreenKYCAML"}` | Second state transition recorded | ✓ |
+| 18 | Screen | Worker | `return nil` | `activities/screen.go` | — | Activity completes successfully | ✓ |
+| 19 | Workflow | Worker | `workflow.ExecuteActivity(SettleTransfer, ...)` | `workflows/transfer.go` | — | Schedule third activity | |
+| 20 | Settle | Worker | `SettleTransfer(ctx, transferID)` | `activities/settle.go` | — | Activity body begins | ◐ |
+| 21 | Settle | Worker | `writePolicyEvaluation(...)` | `activities/activities.go` | **Write:** one row to `policy_evaluation` — `{_id, transfer_id: 8847, policy_code: "SETTLEMENT", outcome: "PASS", details: {position_count: 17, settlement_method: "in-kind"}, evaluated_by: "SettleTransfer"}` | Settlement audit record | |
+| 22 | Settle | Worker | `writeStateTransition(...)` | `activities/activities.go` | **Write:** one row to `transfer_state_transition` — `{_id, transfer_id: 8847, prior_state: "SCREENED", new_state: "SETTLED", caused_by: "SettleTransfer"}` | Third state transition recorded | |
+| 23 | Settle | Worker | `return nil` | `activities/settle.go` | — | Activity completes successfully | |
+| 24 | Done | Worker | `return TransferResult{FinalState: "SETTLED", Compensated: false}` | `workflows/transfer.go` | — | Workflow terminates | |
+
+**What's next, reading the blank rows top-down:**
+
+- **Row 13 (workflow scheduling):** Lights up when `workflows/transfer.go` is converted to chain Validate → Screen → Settle. Currently the workflow only schedules Validate.
+- **Row 19 (workflow scheduling):** Same edit — the third activity in the chain.
+- **Rows 20–23 (◐ → ✓):** Replace the SettleTransfer stub body with the two writes. Smallest delta of any remaining activity since there's no read at all in v1.
+- **Row 24:** Falls out of the workflow saga edit — same edit that lights up rows 12–20 on the 8848 side.
+
+**A few notes specific to 8847:**
+
+- This flow writes **six rows** to XTDB total: three policy evaluations (one per activity) + three state transitions (one per activity). The Control Plane right-rail feed will show all six interleaved with Temporal history events.
+
+- The state ladder progresses cleanly: `PENDING → INITIATED → SCREENED → SETTLED`. Each transition is its own row in `transfer_state_transition` — the current state at any moment is the most recent row by `_system_from`. This append-only model is what makes the bitemporal replay story work in Step 3 (the amendment).
+
+- Step 21 (the settlement policy evaluation) is the simplest of the three — just records that settlement happened with the position count and method. In production this is where you'd loop through positions and write per-CUSIP settlement records, and where the Rule 144 fork would hook in (calling the LLM stub for restricted CUSIPs). For the v1 happy path, one summary row is enough.
+
+- The amendment activity for the bitemporal replay story is **not** in this table — that's Step 3 of the build sequence, separate from the happy-path flow. It runs after settlement completes and writes a correction with explicit `_valid_from` set to step 22's settlement timestamp. That's where the two-system-time-cuts demo moment comes from.
+
+- After this flow completes, both `policy_evaluation` and `transfer_state_transition` tables exist with three rows each. If you then run 8848, those tables already exist — XTDB just appends. Same tables, same shape, both transfers' audit trails coexisting.
+
+</flow>
+
+
+<context>
+# What we accomplished
+
+**The XTDB write path is real and proven.** `xtdb/client.go` was already in place at the top of this thread — proven against the smoke test for reads, bitemporal lenses, and TEXT[] decoding. What we did this thread is exercise the *write* path through production-shaped code. We discovered and fixed a pgx encode-plan limitation: arbitrary `map[string]any` values can't bind as SQL parameters, which forced JSON serialization of the `policy_evaluation.details` column. The fix is contained to `writePolicyEvaluation` in `activities/activities.go` — reads will JSON-unmarshal on the way out when the Control Plane lands.
+
+**`activities/activities.go` is now compile-clean and helper-complete.** Fixed the `map[strng]any` typo, added the `XTDB()` accessor (which the helpers were already calling), aligned the column name from `next_state` to `new_state` to match the flow tables, and ran gofmt to bring the file in line with the rest of the codebase. Both `writeStateTransition` and `writePolicyEvaluation` are now real and exercised end-to-end.
+
+**`activities/validate.go` is real, not a stub.** The body runs the canonical FINRA 11870 join against XTDB — `transfer ⋈ client ⋈ external_identity` keyed on internal_client_id and delivering_firm_id, with a CASE-WHEN that flags MISMATCH vs OK and a separate boolean for tax_id_match. On PASS it writes the policy_evaluation audit row and the PENDING→INITIATED state transition; on REJECTED it writes the audit row and returns an error without writing a state transition (saga compensation handles VOIDED). Constants `finra11870Code` and `finra11870Rule` got hoisted so the policy code can't drift between the two branches.
+
+**Eleven of twenty rows in the 8848 flow table are now ✓.** Row 7 (activity body) lit up, which by construction also lit up rows 8, 9, 10, and 11 — the join, the scan, the audit write, the error return. Plus the original four submit-path rows from earlier work. The remaining nine rows are all workflow-side: saga handler, sleep-for-pacing, compensation activity calls, and terminal state.
+
+**A second XTDB instance for smoke testing.** We stood up a Podman container on port 5433 with its own volume, seeded it with `xtdb/seed.sql`, and wired the smoke binary to honor an `XTDB_DSN` env var so dev runs target the test instance and demo runs hit the production-ish one on 5432. Verified via `\dt` that all seven tables materialized and the row counts match what we expected.
+
+**A reusable smoke-test infrastructure.** Settled on `cmd/smoke/<activity>/main.go` as the layout — single-binary-per-activity, organized under one parent. Five empty placeholders sit ready (`classify`, `classify_restricted`, `screen`, `settle`, `void`) and one is fully populated (`validate`). Discovered that `activity.GetLogger(ctx)` panics outside a real activity context in v1.42 of the Temporal SDK, and adopted `testsuite.NewTestActivityEnvironment()` as the harness pattern for running activities in isolation against real XTDB. The pattern is now copy-pasteable for the next five smokes.
+
+**The validate smoke passes all six checks.** 8847 happy path returns nil and writes one PASS audit row and one PENDING→INITIATED transition. 8848 unwind path returns the FINRA 11870 mismatch error and writes one REJECTED audit row and zero state transitions. The latest-row-by-`_system_from` query pattern means the smoke is re-runnable without database resets.
+
+---
+
+# What we realized we needed but wasn't in the original spec
+
+**The `XTDB()` accessor.** The helpers in `activities/activities.go` were calling `XTDB().Insert(...)` but only the lowercase package variable `xtdbClient` existed. We added a panic-on-nil accessor — loud failure beats silent nil-deref — but the accessor itself was missing from the original instructions.
+
+**JSON encoding for map-valued columns.** The instructions described `policy_evaluation.details` as a structured field carrying things like `our_name`, `delivering_firm_name`, `tax_id_match`. What they didn't say was that pgx can't bind a Go map as a SQL parameter. The right answer is JSON-encode-on-write, JSON-decode-on-read — but that's a contract the Control Plane needs to honor when it reads these rows, and it wasn't called out anywhere.
+
+**Column-name discipline.** The flow tables said `new_state`. The first version of `writeStateTransition` said `next_state`. XTDB materializes whichever name lands first, so getting this consistent matters before any audit rows exist. We caught it in the compile-check pass; if we'd missed it, the Control Plane would have queried for `new_state` and gotten nothing back.
+
+**The smoke-test harness pattern.** The original sequence treated "build the activity" as a single step. The reality is that building the activity, exercising it against real XTDB, and discovering that the Temporal SDK panics outside activity contexts are three separate problems, each of which needed its own fix. A two-instance XTDB setup, the `XTDB_DSN` env var convention, and the `testsuite` wrapper pattern are all infrastructure decisions the original spec assumed away.
+
+**A pollution-free way to run tests repeatedly.** The original instructions said "run the workflow against the seed." What they didn't account for is that every run leaves rows in `policy_evaluation` and `transfer_state_transition`, and that 8847 specifically gets stuck past PENDING after a single happy-path run. The two-instance solution wasn't anticipated.
+
+**Constants over string literals for policy codes.** The original instructions used `"FINRA_11870"` as a string literal in the flow tables, which is fine as documentation but reproduced verbatim in two `writePolicyEvaluation` call sites becomes a typo waiting to happen. We hit exactly that — `FINRA_11879` instead of `FINRA_11870` in the REJECT branch — and promoted the value to a const. Same fix will need to happen for `AML_KYC`, `SETTLEMENT`, `RULE_144` as those activities land.
+
+**The boolean projection that didn't bite.** I flagged `(c.tax_id = ei.external_tax_id) AS tax_id_match` as a likely failure point because the smoke for the xtdb client doesn't exercise boolean projections under simple-protocol. It worked first try. Worth knowing for next time: XTDB does decode boolean expressions cleanly under simple-protocol pgwire, no fallback needed.
+
+**The worker still doesn't connect to XTDB.** Documented as a gap during the conversation but not fixed yet. `cmd/worker/worker.go` connects to Temporal Cloud but never calls `xtdb.Connect` or `activities.SetXTDB`. The first real workflow run against the worker will panic with `activities: XTDB client not initialized`. This belongs in the same edit as the all-six-activities registration in step 2 of the build sequence.
+
+# What we accomplished
+
+**`ScreenKYCAML` is real, not a stub.** Body runs the canonical AML/KYC lookup against XTDB — a single-hop `transfer → client` join projecting `client._id`, `legal_name`, and `status`. On `status = ACTIVE` it writes the AML_KYC policy_evaluation row and the INITIATED → SCREENED transition; on any other status it writes the REJECTED audit row and returns an error without writing a state transition (saga compensation handles VOIDED). Same shape as ValidateAndSubmitTIF — audit row first, then state transition, error returns happen after the audit row lands so the trail is never silent. Constants `amlKYCCode` and `amlKYCRule` hoisted at the top so the policy code can't drift between branches.
+
+**Both clients in the seed pass screening.** Margaret Chen (CLI-000142) and David Peterson (CLI-000143) both come back ACTIVE, which is what the demo needs — in the actual workflow, screen never runs on 8848 because validate rejects it first, but as a unit of code screen is correct on both. The reject branch is structural, not exercised — adding a non-ACTIVE client to the seed would cover it, but that bloats the seed for a branch the demo never hits.
+
+**Smoke for screen passes all five checks.** 8847 happy path returns nil, writes the AML_KYC PASS audit row and the INITIATED → SCREENED transition. 8848 happy path returns nil, writes the AML_KYC PASS audit row. The audit-row and transition queries filter by `policy_code` and `caused_by` respectively, not just `transfer_id` — tightens the contract relative to validate's smoke and makes the queries robust to other activities having written rows for the same transfer in any order.
+
+**Three of six activities now compile-clean and exercised end-to-end.** Validate (real), screen (real), the four others still stubbed.
+
+**The 8847 happy-path flow is two-thirds populated.** Rows 1–18 of the 8847 table (out of 24) are now ✓: submit path through validation through screening, including both writes per activity. Settle is the remaining write-only activity — rows 19–24, six rows, all mechanical given the pattern.
+
+---
+
+# What we realized we needed but wasn't in the original spec
+
+**Tightened smoke-query filters as a pattern.** Validate's smoke filtered audit-row reads by `transfer_id` only, which works because the smoke writes-then-immediately-reads. Screen's smoke filters by `policy_code` (and by `caused_by` for transitions) so the queries are correct regardless of write ordering. This is the better pattern going forward — settle's smoke should follow it, and validate's smoke could be tightened the same way on a future pass.
+
+**Const hoisting drift.** The recap said `finra11870Code` was hoisted alongside `finra11870Rule`, but the actual `validate.go` only has the rule constant — `"FINRA_11870"` is still a string literal in two call sites. Not blocking, but exactly the failure mode that produced `FINRA_11879` last time. Worth a sweep when next touching validate. Screen does this correctly from the start (`amlKYCCode` plus `amlKYCRule`), and the same discipline should land on settle (`settlementCode`, `settlementRule`) and on the eventual Rule 144 work.
+
+**Asymmetry in reject-branch coverage across activities.** Validate's reject branch is exercised by the seed (the Pedersohn/Peterson mismatch is built in). Screen's reject branch isn't, because all seeded clients are ACTIVE. Settle's reject branch will be similarly unreachable from v1 because settle's v1 has no read. This is fine for the demo — the reject paths are structurally identical to the PASS paths and the audit-row write happens before the error return — but it means the unit-level guarantee on rejects is weaker than on passes for everything except validate. Belt-and-braces coverage would mean adding a SUSPENDED client to the seed and a sixth check to screen's smoke; deferred unless we want it before stage.
+
+**The "no state transition on reject" assertion isn't always meaningful.** Validate's smoke had a check 6 for "no state-transition rows for 8848" because validate's reject path skips the transition write. Screen's smoke skipped that check because screen passes on both transfers in the seed — there's no reject case to assert against. The assertion only earns its place when the test actually exercises a reject. Worth keeping in mind for settle's smoke (where it also won't apply) and for any future activity that has a real reject path against the seed.
+</context>

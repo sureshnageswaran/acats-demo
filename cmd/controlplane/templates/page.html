@@ -1,0 +1,198 @@
+{{define "page.html"}}
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ACATS Control Plane{{if .TransferID}} · {{.TransferID}}{{end}}</title>
+    <base href="./">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="static/styles.css">
+</head>
+
+<body>
+
+    <header class="topstrip">
+        <div class="brand">ACATS Control Plane</div>
+        <div class="meta">
+            {{if .TransferID}}
+            <span class="meta-pair">
+                <span class="meta-label">Transfer</span>
+                <span class="meta-val mono">{{.TransferID}}</span>
+            </span>
+            <span class="meta-pair">
+                <span class="meta-label">State</span>
+                <span class="meta-val state-pill mono" id="current-state">…</span>
+            </span>
+            <span class="pulse" id="pulse" aria-hidden="true"></span>
+            {{else}}
+            <span class="meta-label">No transfer selected</span>
+            {{end}}
+        </div>
+    </header>
+
+    <main class="layout {{if eq .Mode " none"}}layout-empty{{end}}">
+
+        <section class="hero">
+
+            {{if eq .Mode "8847"}}
+
+            <h1 class="hero-title">Same transfer. Same valid time. Two system-time views.</h1>
+            <p class="hero-sub">Both versions are stored in XTDB. Each query returns one.</p>
+
+            <div class="bitemp-grid">
+                <div class="bitemp-cell">
+                    <h3 class="cell-title">Original audit row</h3>
+                    <p class="cell-explainer">Written when settlement completed. Still on file, unchanged.</p>
+                    <div class="bitemp-col">
+                        <div class="bitemp-lens mono"><span class="lens-tag lens-sys">FOR SYSTEM_TIME AS OF</span>
+                            settled_at</div>
+                        <table class="bitemp-table" id="systemtime-tbl">
+                            <tbody>
+                                <tr>
+                                    <td class="bitemp-empty">awaiting settlement…</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+                <div class="bitemp-cell">
+                    <h3 class="cell-title">Amended audit row</h3>
+                    <p class="cell-explainer">Written moments later when the cost basis came back. The original is still
+                        there on the left, and in the XTDB database.</p>
+                    <div class="bitemp-col">
+                        <div class="bitemp-lens mono"><span class="lens-tag lens-vld">FOR VALID_TIME&nbsp;&nbsp;AS
+                                OF</span> settled_at</div>
+                        <table class="bitemp-table" id="validtime-tbl">
+                            <tbody>
+                                <tr>
+                                    <td class="bitemp-empty">awaiting settlement…</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </div>
+
+            <pre class="sql" id="sql-block">SELECT details FROM policy_evaluation
+       <span class="sql-lens-sys">FOR SYSTEM_TIME AS OF TIMESTAMP '<span class="sql-ts">…</span>'</span>     <span class="sql-comment">-- left card</span>
+       <span class="sql-lens-vld">FOR VALID_TIME  AS OF TIMESTAMP '<span class="sql-ts">…</span>'</span>     <span class="sql-comment">-- right card</span>
+ WHERE transfer_id = '{{.TransferID}}' AND policy_code = 'SETTLEMENT'
+ ORDER BY _system_from DESC LIMIT 1</pre>
+
+            {{else if eq .Mode "8848"}}
+
+            <h1 class="hero-title">FINRA 11870 : Exact name match required.</h1>
+            <p class="hero-sub">The names do not match. The transfer cannot proceed.</p>
+
+            <div class="diff-grid">
+                <div class="diff-card our">
+                    <div class="diff-source mono">XTDB · client</div>
+                    <div class="diff-source-sub">Our records from internal client master</div>
+                    <div class="diff-name mono">David Peterson</div>
+                    <div class="diff-tax mono">412-88-7193</div>
+                </div>
+                <div class="diff-vs">
+                    <div class="diff-vs-symbol">≠</div>
+                    <div class="diff-vs-cite">FINRA 11870</div>
+                </div>
+                <div class="diff-card theirs">
+                    <div class="diff-source mono">XTDB · external_identity</div>
+                    <div class="diff-source-sub">Counterparty — FIRM-FIDELITY</div>
+                    <div class="diff-name mono">David Pedersohn</div>
+                    <div class="diff-tax mono">412-88-7193</div>
+                </div>
+            </div>
+
+            <div class="saga">
+                <div class="saga-head">
+                    <h2 class="saga-title">Saga unwind</h2>
+                    <span class="saga-cite mono">workflow.NewDisconnectedContext + compensations</span>
+                </div>
+                <ul class="ladder" id="ladder">
+                    <li class="ladder-empty">awaiting workflow…</li>
+                </ul>
+            </div>
+
+            <!-- Agent recommendation panel. Hidden until the agent_decision
+             row arrives; script.js toggles the .agent-visible class. -->
+            <div class="agent-panel" id="agent-panel" hidden>
+                <div class="agent-head">
+                    <div class="agent-head-left">
+                        <span class="agent-eyebrow">Agent recommendation</span>
+                        <h2 class="agent-title">
+                            <span class="agent-action mono" id="agent-action">…</span>
+                            <span class="agent-target mono" id="agent-target"></span>
+                        </h2>
+                    </div>
+                    <div class="agent-head-right">
+                        <span class="agent-confidence" id="agent-confidence"></span>
+                        <span class="agent-cite mono">Advisory · written to <span
+                                class="agent-table">agent_decision</span></span>
+                    </div>
+                </div>
+                <p class="agent-rationale" id="agent-rationale"></p>
+                <div class="agent-evidence-block">
+                    <div class="agent-evidence-label">Evidence</div>
+                    <ul class="agent-evidence" id="agent-evidence"></ul>
+                </div>
+                <div class="agent-foot mono" id="agent-foot"></div>
+            </div>
+
+            {{else}}
+
+            <div class="empty-state">
+                <h1 class="hero-title">Active transfers</h1>
+                <p class="hero-sub">Open a transfer to view its current state, audit trail, and live workflow execution.
+                </p>
+                <div class="empty-picker">
+                    <a class="picker-card" href="?transfer=ACATS-TRF-8847">
+                        <div class="picker-id mono">ACATS-TRF-8847</div>
+                        <div class="picker-name">Margaret Chen</div>
+                        <div class="picker-flow">Charles Schwab → Grid Dynamics · 17 positions · $2.4M</div>
+                        <div class="picker-tag">Trust account</div>
+                    </a>
+                    <a class="picker-card" href="?transfer=ACATS-TRF-8848">
+                        <div class="picker-id mono">ACATS-TRF-8848</div>
+                        <div class="picker-name">David Peterson</div>
+                        <div class="picker-flow">Fidelity → Grid Dynamics · 8 positions · $890K</div>
+                        <div class="picker-tag">Individual rollover</div>
+                    </a>
+                </div>
+            </div>
+
+            {{end}}
+
+        </section>
+
+        {{if ne .Mode "none"}}
+        <aside class="rail">
+            <div class="rail-head">
+                <span class="rail-title">Live activity</span>
+                <span class="rail-sub mono">XTDB writes</span>
+            </div>
+            <ul class="feed" id="feed"></ul>
+        </aside>
+        {{end}}
+
+    </main>
+
+    <footer class="bottom mono">
+        <span>FINRA 11870 · Reg S-ID · AML/KYC</span>
+        <span>XTDB bitemporal audit · Temporal durable execution</span>
+    </footer>
+
+    <script>
+        window.TRANSFER_ID = "{{.TransferID}}";
+        window.MODE = "{{.Mode}}";
+    </script>
+    <script src="static/script.js"></script>
+</body>
+
+</html>
+{{end}}

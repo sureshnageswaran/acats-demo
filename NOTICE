@@ -1,0 +1,13 @@
+ACATS Demo
+Copyright 2026 Suresh Nageswaran
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License in the LICENSE file in this
+repository, or at http://www.apache.org/licenses/LICENSE-2.0
+
+This project was built as a demonstration for the "When Money Moves"
+talk (Replay 2026). It illustrates durable execution (Temporal),
+bitemporal data (XTDB 2.0), and an advisory AI agent applied to a
+regulated back-office workflow. All firms, clients, accounts, tax IDs,
+and securities holdings in the seed data are fictional.

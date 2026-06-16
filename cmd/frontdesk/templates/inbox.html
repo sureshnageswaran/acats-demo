@@ -1,0 +1,303 @@
+{{define "inbox.html"}}
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Wealth Management — Operations Workstation</title>
+    <base href="./">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link
+        href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+        rel="stylesheet">
+    <link rel="stylesheet" href="static/styles.css">
+</head>
+
+<body>
+    <header class="masthead">
+        <div class="masthead-inner">
+            <div class="lockup">
+                <div class="lockup-mark">GD</div>
+                <div class="lockup-text">
+                    <div class="lockup-firm">Grid Dynamics Wealth Management</div>
+                    <div class="lockup-sub">Operations Workstation · Account Transfers Desk</div>
+                </div>
+            </div>
+            <div class="masthead-meta">
+                <div class="meta-item">
+                    <span class="meta-label">Operator</span>
+                    <span class="meta-value">S. Nageswaran</span>
+                </div>
+                <div class="meta-item">
+                    <span class="meta-label">Desk</span>
+                    <span class="meta-value">ACATS / Inbound</span>
+                </div>
+                <div class="meta-item">
+                    <span class="meta-label">Session</span>
+                    <span class="meta-value mono" id="session-clock">—</span>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main class="workspace">
+        <section class="queue-header">
+            <div>
+                <h1>Pending Transfer Initiations</h1>
+                <p class="queue-sub">Forms received from front office. Review the parsed contents, then submit to the
+                    ACATS workflow engine.</p>
+            </div>
+            <div class="queue-counts">
+                <div class="count-block">
+                    <div class="count-num">{{len .Transfers}}</div>
+                    <div class="count-label">In queue</div>
+                </div>
+                <div class="count-block">
+                    <div class="count-num">0</div>
+                    <div class="count-label">Submitted today</div>
+                </div>
+            </div>
+        </section>
+
+        <section class="inbox">
+            {{range .Transfers}}
+            <article class="card" data-transfer="{{.ID}}">
+                <header class="card-head" onclick="toggleCard('{{.ID}}')">
+                    <div class="card-id">
+                        <span class="dot"></span>
+                        <span class="mono">{{.ID}}</span>
+                    </div>
+                    <div class="card-row">
+                        <div class="field">
+                            <div class="field-label">Client</div>
+                            <div class="field-value">{{.ClientName}}</div>
+                        </div>
+                        <div class="field">
+                            <div class="field-label">Delivering firm</div>
+                            <div class="field-value">{{.DeliveringFirmName}}</div>
+                        </div>
+                        <div class="field">
+                            <div class="field-label">Assets</div>
+                            <div class="field-value">{{len .Assets}} positions · {{.NotionalDisplay}}</div>
+                        </div>
+                        <div class="field">
+                            <div class="field-label">Received</div>
+                            <div class="field-value mono">{{.ReceivedAt}}</div>
+                        </div>
+                    </div>
+                    <div class="card-chevron" aria-hidden="true">▾</div>
+                </header>
+
+                <div class="card-body">
+                    <div class="card-body-inner">
+
+                        <!-- ─── Parsed TIF (primary surface) ──────────────────── -->
+                        <div class="parsed-pane">
+                            <div class="parsed-bar">
+                                <span class="parsed-bar-label">Parsed Form Contents</span>
+                                <a class="parsed-bar-link" href="static/TIF-{{.ID}}.pdf" target="_blank"
+                                    rel="noopener">View original TIF ↗</a>
+                            </div>
+
+                            <div class="parsed-body">
+                                <!-- Two-column accounts block -->
+                                <div class="accounts-grid">
+                                    <section class="account-block">
+                                        <h3 class="block-title">Receiving Account</h3>
+                                        <dl class="kv">
+                                            <dt>Account</dt>
+                                            <dd class="mono">{{.ReceivingAccount}}</dd>
+                                            <dt>Name</dt>
+                                            <dd>{{.ClientName}}</dd>
+                                            <dt>Type</dt>
+                                            <dd>{{.ClientType}}</dd>
+                                            <dt>Portfolio</dt>
+                                            <dd>{{.PortfolioName}}</dd>
+                                        </dl>
+                                    </section>
+
+                                    <section class="account-block">
+                                        <h3 class="block-title">Delivering Account</h3>
+                                        <dl class="kv">
+                                            <dt>Firm</dt>
+                                            <dd>{{.DeliveringFirmName}}</dd>
+                                            <dt>Account</dt>
+                                            <dd class="mono">{{.DeliveringAccount}}</dd>
+                                            <dt>Name</dt>
+                                            <dd>{{.DeliveringName}}</dd>
+                                            <dt>Tax ID</dt>
+                                            <dd class="mono">{{.DeliveringTaxID}}</dd>
+                                        </dl>
+                                    </section>
+                                </div>
+
+                                <!-- Transfer instructions strip -->
+                                <div class="instr-strip">
+                                    <div class="instr-cell">
+                                        <div class="instr-label">Transfer type</div>
+                                        <div class="instr-value">{{.TransferType}}</div>
+                                    </div>
+                                    <div class="instr-cell">
+                                        <div class="instr-label">Positions</div>
+                                        <div class="instr-value">{{len .Assets}}</div>
+                                    </div>
+                                    <div class="instr-cell">
+                                        <div class="instr-label">Estimated notional</div>
+                                        <div class="instr-value">{{.NotionalDisplay}}</div>
+                                    </div>
+                                    <div class="instr-cell">
+                                        <div class="instr-label">Authorization</div>
+                                        <div class="instr-value">/s/ {{.DeliveringName}}</div>
+                                    </div>
+                                </div>
+
+                                <!-- Securities table -->
+                                <section class="assets-section">
+                                    <h3 class="block-title">Securities to Transfer</h3>
+                                    <table class="assets">
+                                        <thead>
+                                            <tr>
+                                                <th class="col-cusip">CUSIP</th>
+                                                <th class="col-ticker">Ticker</th>
+                                                <th class="col-issuer">Issuer</th>
+                                                <th class="col-class">Class</th>
+                                                <th class="col-shares">Shares</th>
+                                                <th class="col-restr">Restriction</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {{range .Assets}}
+                                            <tr>
+                                                <td class="mono">{{.CUSIP}}</td>
+                                                <td class="mono">{{.Ticker}}</td>
+                                                <td>{{.Issuer}}</td>
+                                                <td class="muted">{{.AssetClass}}</td>
+                                                <td class="mono num">{{comma .Shares}}</td>
+                                                <td>
+                                                    {{if eq .Restriction "RULE_144"}}
+                                                    <span class="restr-pill">Rule 144</span>
+                                                    {{else}}
+                                                    <span class="muted">—</span>
+                                                    {{end}}
+                                                </td>
+                                            </tr>
+                                            {{end}}
+                                        </tbody>
+                                    </table>
+                                </section>
+                            </div>
+                        </div>
+
+                        <!-- ─── Action pane ───────────────────────────────────── -->
+                        <aside class="action-pane">
+                            <div class="action-block">
+                                <div class="action-label">Workflow target</div>
+                                <div class="action-value mono">ACATSTransferWorkflow</div>
+                                <div class="action-sub">Task queue: <span class="mono">acats-task-queue</span></div>
+                            </div>
+
+                            <div class="action-block">
+                                <div class="action-label">Compliance review</div>
+                                <div class="check-row"><span class="check">✓</span> KYC verified</div>
+                                <div class="check-row"><span class="check">✓</span> Reg S-ID on file</div>
+                                <div class="check-row"><span class="check">✓</span> AML clear</div>
+                                <div class="check-row"><span class="check">✓</span> Medallion guarantee present</div>
+                            </div>
+
+                            <button class="submit-btn" onclick="submitTransfer('{{.ID}}')" id="btn-{{.ID}}">
+                                Submit to ACATS Workflow
+                            </button>
+
+                            <div class="confirmation" id="confirm-{{.ID}}" hidden>
+                                <div class="confirm-icon">●</div>
+                                <div class="confirm-title">Processing initiated</div>
+                                <div class="confirm-body">
+                                    Email notifications will be sent to the operations distribution
+                                    list as the transfer moves through validation, review, and
+                                    settlement.
+                                </div>
+                                <div class="confirm-meta">
+                                    <div class="confirm-row">
+                                        <span class="confirm-key">Ticket</span>
+                                        <span class="confirm-val mono" id="ticket-{{.ID}}">—</span>
+                                    </div>
+                                    <div class="confirm-row">
+                                        <span class="confirm-key">Workflow</span>
+                                        <span class="confirm-val mono small" id="wf-{{.ID}}">—</span>
+                                    </div>
+                                    <div class="confirm-row">
+                                        <span class="confirm-key">Run</span>
+                                        <span class="confirm-val mono small" id="run-{{.ID}}">—</span>
+                                    </div>
+                                </div>
+                                <div class="confirm-foot">
+                                    Tracked under <span class="mono" id="ticket-foot-{{.ID}}">—</span>.
+                                    No further action required at this desk.
+                                </div>
+                            </div>
+                        </aside>
+                    </div>
+                </div>
+            </article>
+            {{end}}
+        </section>
+    </main>
+
+    <footer class="foot">
+        <div class="foot-inner">
+            <span>Grid Dynamics Wealth Management · Confidential</span>
+            <span class="mono">FINRA 11870 · Reg S-ID · AML/KYC</span>
+        </div>
+    </footer>
+
+    <script>
+        function toggleCard(id) {
+            document.querySelectorAll('.card').forEach(c => {
+                if (c.dataset.transfer !== id) c.classList.remove('open');
+            });
+            const card = document.querySelector('.card[data-transfer="' + id + '"]');
+            card.classList.toggle('open');
+        }
+
+        async function submitTransfer(id) {
+            const btn = document.getElementById('btn-' + id);
+            btn.disabled = true;
+            btn.textContent = 'Submitting…';
+
+            try {
+                const res = await fetch('api/submit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ transfer_id: id })
+                });
+                if (!res.ok) throw new Error('submit failed: ' + res.status);
+                const data = await res.json();
+
+                document.getElementById('ticket-' + id).textContent = data.ticket_number;
+                document.getElementById('ticket-foot-' + id).textContent = data.ticket_number;
+                document.getElementById('wf-' + id).textContent = data.workflow_id;
+                document.getElementById('run-' + id).textContent = data.run_id;
+                document.getElementById('confirm-' + id).hidden = false;
+                btn.hidden = true;
+            } catch (e) {
+                btn.disabled = false;
+                btn.textContent = 'Submit to ACATS Workflow';
+                alert('Submission failed: ' + e.message);
+            }
+        }
+
+        function tickClock() {
+            const d = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            const text = pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + ' ET';
+            document.getElementById('session-clock').textContent = text;
+        }
+        tickClock();
+        setInterval(tickClock, 1000);
+    </script>
+</body>
+
+</html>
+{{end}}
