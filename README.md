@@ -1,16 +1,8 @@
 # ACATS Demo — Durable Execution + Bitemporal Data for Regulated Workflows
 
-A working demonstration of how **[Temporal](https://temporal.io)** (durable
-execution), **[XTDB 2.0](https://xtdb.com)** (bitemporal data), and an
-advisory **AI agent** combine to address the failure modes of regulated
-back-office workflows: high rejection rates, multi-day processing times, and
-audit gaps that surface during regulatory examination.
+A working demonstration of how Agentic AI can be strategically deployed as part of a Control Plane, with Durable Execution using **[Temporal](https://temporal.io)** in the Execution Plan and **[XTDB 2.0](https://xtdb.com)** (bitemporal data) in the Data Plane. The three-plane solution combines to address the failure modes of regulated back-office workflows: high rejection rates, multi-day processing times, and audit gaps that surface during regulatory examination.
 
-Built for the *When Money Moves* talk (Replay 2026). The workflow modeled is
-**ACATS** — the Automated Customer Account Transfer Service, the inter-broker
-protocol for moving a customer's account from one brokerage to another. ACATS
-is a good fit because every step is regulated (FINRA 11870, AML/KYC, SEC/CFTC
-auditability), failures are common, and the saga pattern maps naturally onto
+Built for the Replay conference talk titled *When Money Moves* talk (Replay 2026). The workflow modeled is **ACATS** — the Automated Customer Account Transfer Service, the inter-broker protocol for moving a customer's account from one brokerage to another. ACATS is a good fit because every step is regulated (FINRA 11870, AML/KYC, SEC/CFTC auditability), failures are common, and the saga pattern maps naturally onto
 its compensations.
 
 > **Disclaimer.** This is demonstration software. All firms, clients,
